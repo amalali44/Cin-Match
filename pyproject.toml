@@ -4,14 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "movielens-recsys-pipeline"
-version = "0.3.0"
+version = "0.4.0"
 description = "CinMatch: personalized movie recommendation and analytics pipeline"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-spark = ["pyspark==4.0.1"]
+# Spark ML's Python vector interfaces require NumPy even though ALS fits in the JVM.
+spark = ["pyspark==4.0.1", "numpy>=1.26,<3"]
 ml = ["scikit-learn==1.6.1", "pyarrow==20.0.0"]
 
 [project.scripts]
