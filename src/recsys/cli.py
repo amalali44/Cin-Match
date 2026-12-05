@@ -10,6 +10,58 @@ from pathlib import Path
 from recsys.data import profile_ratings
 
 
+def _run_als(args) -> int:
+    """Dispatch ALS commands with optional imports and one Spark session per run."""
+    from recsys.als_config import ALSConfig
+
+    config = None
+    # Validate cheap settings before starting Java. This keeps CLI mistakes
+    # actionable even on a machine without the optional Spark runtime installed.
+    if args.command == "als-train":
+        config = ALSConfig(args.rank, args.iterations, args.regularization, args.seed, args.blocks)
+        config.validate()
+    if args.command == "als-evaluate" and args.output:
+        # Protect both model artifacts and ETL source files from report writes;
+        # changing either would invalidate the saved provenance/checksums.
+        if args.output.exists():
+            raise ValueError("Evaluation output already exists; choose a new JSON file")
+        if any(args.output.resolve().is_relative_to(root.resolve()) for root in (args.data, args.model)):
+            raise ValueError("Evaluation output must be outside input and model directories")
+    try:
+        # Lazy imports keep profile, local SVD, and their help commands usable
+        # without installing the distributed-model dependencies.
+        from pyspark.errors import PySparkException
+        from py4j.protocol import Py4JJavaError
+        from pyspark.sql import SparkSession
+        from recsys.spark_model import evaluate_als, recommend_als, train_als
+    except ImportError as exc:
+        raise RuntimeError('ALS commands require: python -m pip install ".[spark]" and Java 17+') from exc
+    spark = None
+    try:
+        builder = SparkSession.builder.appName("CinMatchALS")
+        if args.master:
+            builder = builder.master(args.master)
+        spark = builder.getOrCreate()
+        if args.command == "als-train":
+            report = train_als(spark, args.data, args.output, config)
+        elif args.command == "als-recommend":
+            report = recommend_als(spark, args.model, args.user_id, args.k)
+        else:
+            report = evaluate_als(spark, args.data, args.model, args.split)
+            if args.output:
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                with args.output.open("x", encoding="utf-8") as stream:
+                    stream.write(json.dumps(report, indent=2, allow_nan=False) + "\n")
+        print(json.dumps(report, indent=2, allow_nan=False))
+        return 0
+    except (PySparkException, Py4JJavaError) as exc:
+        raise RuntimeError(f"Spark ALS failed: {exc}") from exc
+    finally:
+        # Release the JVM's Spark context on success and on model/data failures.
+        if spark is not None:
+            spark.stop()
+
+
 def _run_ml(args) -> int:
     try:
         from recsys.model import RecommendationModel, evaluate, train
@@ -101,8 +153,30 @@ def main(argv: list[str] | None = None) -> int:
     evaluate.add_argument("--output", type=Path, help="Optional new JSON report file")
     demo = commands.add_parser("demo", help="Run a synthetic training/inference/evaluation demo without Java")
     demo.add_argument("--output", type=Path, required=True, help="New demo directory")
+    als_train = commands.add_parser("als-train", help="Train distributed Spark ALS from ETL Parquet")
+    als_train.add_argument("--data", type=Path, required=True)
+    als_train.add_argument("--output", type=Path, required=True)
+    als_train.add_argument("--rank", type=int, default=20)
+    als_train.add_argument("--iterations", type=int, default=10)
+    als_train.add_argument("--regularization", type=float, default=0.1)
+    als_train.add_argument("--seed", type=int, default=42)
+    als_train.add_argument("--blocks", type=int, default=4)
+    als_train.add_argument("--master", help="Spark master, e.g. local[2]")
+    als_recommend = commands.add_parser("als-recommend", help="Recommend unseen movies from a saved ALS model")
+    als_recommend.add_argument("--model", type=Path, required=True)
+    als_recommend.add_argument("--user-id", type=int, required=True)
+    als_recommend.add_argument("--k", type=int, default=10)
+    als_recommend.add_argument("--master")
+    als_evaluate = commands.add_parser("als-evaluate", help="Evaluate distributed rating RMSE and cold-start coverage")
+    als_evaluate.add_argument("--data", type=Path, required=True)
+    als_evaluate.add_argument("--model", type=Path, required=True)
+    als_evaluate.add_argument("--split", choices=["validation", "test"], default="validation")
+    als_evaluate.add_argument("--output", type=Path, help="Optional new JSON report")
+    als_evaluate.add_argument("--master")
     args = parser.parse_args(argv)
     try:
+        if args.command.startswith("als-"):
+            return _run_als(args)
         if args.command == "etl":
             return _run_etl(args)
         if args.command in ("train", "recommend", "evaluate", "demo"):
