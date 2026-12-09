@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 @unittest.skipUnless(os.environ.get("RECSYS_RUN_SPARK_TESTS") == "1", "Spark integration tests are opt-in")
@@ -146,3 +147,69 @@ class SparkALSTests(unittest.TestCase):
                 load_als(self.spark, self.output)
         finally:
             marker.unlink()
+
+    def test_ranking_aggregate_matches_hand_calculated_macro_metrics(self):
+        from recsys.spark_ranking import aggregate_ranking
+        # User 3 has a relevant cold movie and receives no recommendations. That
+        # zero-hit user must remain in both macro-average denominators.
+        top = self.spark.sql("SELECT * FROM VALUES (1,10),(1,20),(2,40) AS t(userId,movieId)")
+        positives = self.spark.sql("SELECT * FROM VALUES (1,10),(1,30),(2,40),(3,999) AS p(userId,movieId)")
+        result = aggregate_ranking(top, positives, 2)
+        self.assertEqual(result["evaluated_users"], 3)
+        self.assertAlmostEqual(result["precision_at_k"], 1 / 3)
+        self.assertAlmostEqual(result["recall_at_k"], 0.5)
+
+    def test_full_catalog_ranking_includes_cold_users_and_cold_items(self):
+        from recsys.experiment_config import RankingConfig
+        from recsys.spark_model import evaluate_als
+        result = evaluate_als(self.spark, self.data, self.output, ranking=RankingConfig(k=2))
+        ranking = result["ranking"]
+        self.assertEqual(ranking["protocol"]["eligible_users"], 3)
+        self.assertEqual(ranking["protocol"]["selected_users"], 3)
+        self.assertFalse(ranking["protocol"]["sampled"])
+        self.assertEqual(ranking["protocol"]["candidate_pair_upper_bound"], 12)
+        # User 1 can retrieve movie 3, user 2 cannot retrieve cold movie 5, and
+        # cold user 99 receives movie 2 via popularity. K=2 makes order irrelevant.
+        for mode in ("als", "popularity"):
+            self.assertAlmostEqual(ranking[mode]["precision_at_k"], 1 / 3)
+            self.assertAlmostEqual(ranking[mode]["recall_at_k"], 2 / 3)
+        self.assertEqual(result["holdout_rows"], 4)  # Rating RMSE still uses all rows.
+
+    def test_ranking_budget_fails_before_candidate_cross_join(self):
+        from recsys.experiment_config import RankingConfig
+        from recsys.spark_model import _ratings, load_als
+        from recsys.spark_ranking import evaluate_ranking
+        model, _ = load_als(self.spark, self.output)
+        holdout, _ = _ratings(self.spark, self.data, "validation")
+        history = self.spark.read.parquet(str(self.output / "history"))
+        items = self.spark.read.parquet(str(self.output / "items"))
+        with patch("recsys.spark_ranking.F.broadcast", side_effect=AssertionError("Must not build candidates")):
+            with self.assertRaisesRegex(ValueError, "candidate pairs"):
+                evaluate_ranking(model, holdout, history, items, RankingConfig(max_pairs=1))
+
+    def test_ranking_sample_is_repeatable_and_reports_its_population(self):
+        from recsys.experiment_config import RankingConfig
+        from recsys.spark_model import _ratings, load_als
+        from recsys.spark_ranking import evaluate_ranking
+        model, _ = load_als(self.spark, self.output)
+        holdout, _ = _ratings(self.spark, self.data, "validation")
+        history = self.spark.read.parquet(str(self.output / "history"))
+        items = self.spark.read.parquet(str(self.output / "items"))
+        config = RankingConfig(k=2, user_limit=1, seed=17)
+        first = evaluate_ranking(model, holdout, history, items, config)
+        second = evaluate_ranking(model, holdout, history, items, config)
+        self.assertEqual(first, second)
+        self.assertTrue(first["protocol"]["sampled"])
+        self.assertEqual(first["protocol"]["selected_users"], 1)
+        self.assertEqual(first["protocol"]["eligible_users"], 3)
+
+    def test_empty_relevance_population_has_null_ranking_metrics(self):
+        from recsys.experiment_config import RankingConfig
+        from recsys.spark_ranking import evaluate_ranking
+        holdout = self.spark.sql("SELECT 1 AS userId, 1 AS movieId, 1.0 AS rating")
+        history = self.spark.read.parquet(str(self.output / "history"))
+        items = self.spark.read.parquet(str(self.output / "items"))
+        result = evaluate_ranking(object(), holdout, history, items, RankingConfig())
+        self.assertEqual(result["protocol"]["eligible_users"], 0)
+        self.assertIsNone(result["als"]["precision_at_k"])
+        self.assertEqual(result["als"]["evaluated_users"], 0)
