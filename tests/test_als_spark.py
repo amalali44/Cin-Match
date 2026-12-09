@@ -213,3 +213,21 @@ class SparkALSTests(unittest.TestCase):
         self.assertEqual(result["protocol"]["eligible_users"], 0)
         self.assertIsNone(result["als"]["precision_at_k"])
         self.assertEqual(result["als"]["evaluated_users"], 0)
+
+    def test_als_experiment_selects_validation_without_reading_test_data(self):
+        from recsys.experiment_config import RankingConfig
+        from recsys.experiments import run_experiment
+        copied = self.root / "sealed-test-experiment-data"
+        shutil.copytree(self.data, copied)
+        for path in (copied / "interactions" / "split=test").glob("*.parquet"):
+            path.write_bytes(b"sealed test split is deliberately unreadable")
+        output = self.root / "als-experiment"
+        result = run_experiment(copied, output, engine="als", ranks=[1, 2],
+                                regularizations=[0.1], iterations=1, blocks=2,
+                                ranking=RankingConfig(k=2), spark=self.spark)
+        self.assertEqual(result["trial_count"], 2)
+        self.assertFalse(result["test_evaluated"])
+        self.assertEqual(result["selection_split"], "validation")
+        expected = min(result["trials"], key=lambda trial: (trial["metrics"]["rmse"], trial["trial_id"]))
+        self.assertEqual(result["best_trial"], expected["trial_id"])
+        self.assertTrue((output / result["best_model"] / "model.json").exists())

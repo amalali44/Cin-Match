@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "movielens-recsys-pipeline"
-version = "0.4.0"
+version = "0.5.0"
 description = "CinMatch: personalized movie recommendation and analytics pipeline"
 readme = "README.md"
 requires-python = ">=3.11"
