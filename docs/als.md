@@ -20,7 +20,7 @@ adapter described in `docs/etl.md`; the Linux CI runtime uses standard Hadoop.
 ```sh
 recsys als-train --data artifacts/sample-etl --output artifacts/als-model --rank 2 --iterations 3 --regularization 0.1 --seed 42 --blocks 2 --master "local[2]"
 recsys als-recommend --model artifacts/als-model --user-id 1 --k 3 --master "local[2]"
-recsys als-evaluate --data artifacts/sample-etl --model artifacts/als-model --split validation --output artifacts/als-validation.json --master "local[2]"
+recsys als-evaluate --data artifacts/sample-etl --model artifacts/als-model --split validation --k 3 --ranking-users 100 --output artifacts/als-validation.json --master "local[2]"
 ```
 
 Use a new model directory/report filename for each run. For the bundled ETL
@@ -102,10 +102,14 @@ all-row ALS RMSE with fallback; warm-only ALS RMSE; and all-row popularity RMSE
 with the same fallback policy. A cold-only holdout has zero coverage and null
 warm RMSE. An empty holdout fails with an explicit error.
 
-`als-evaluate` measures rating predictions. It does not yet calculate distributed
-Precision@K or Recall@K. Those metrics remain available through the local
-baseline's `evaluate` command; a large-scale ALS ranking protocol is future work.
-Hyperparameter search and Docker also remain separate milestones.
+`als-evaluate` also computes distributed Precision@K and Recall@K on an explicitly
+reported deterministic relevant-user sample. Default sample limit is 100 users;
+the full-catalog candidate budget defaults to ten million pairs and is checked
+before scoring. All-row rating metrics retain their original population.
+Use `--skip-ranking` to compute rating metrics only. See [experiment protocols](experiments.md)
+for denominators, cold-user ordering, budgets, and validation-only parameter
+selection through the `experiment --engine als` command. Docker and real-data
+benchmarks remain separate milestones.
 
 ## Tests and code comments
 
