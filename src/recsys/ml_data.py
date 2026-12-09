@@ -36,8 +36,12 @@ def read_manifest(root: Path) -> dict:
     return manifest
 
 
-def _dataset(root: Path, name: str):
-    return ds.dataset(str((root / name).resolve()), format="parquet", partitioning="hive")
+def _dataset(root: Path, name: str, split=None):
+    base = (root / name).resolve()
+    target = base / f"split={split}" if split is not None else base
+    # Discover only the selected split. Discovering the root can inspect a test
+    # file's footer even when a later row filter excludes its rating values.
+    return ds.dataset(str(target), format="parquet", partitioning="hive", partition_base_dir=str(base))
 
 
 @dataclass(frozen=True)
@@ -70,7 +74,11 @@ def read_split(root: Path, split: str) -> Ratings:
     expected = manifest["counts"]["splits"][split]
     if expected > MAX_ROWS:
         raise ValueError(f"Local baseline supports at most {MAX_ROWS:,} rows per split; use a smaller ETL run")
-    dataset = _dataset(root, "interactions")
+    if not (root / "interactions" / f"split={split}").exists():
+        if expected:
+            raise ValueError(f"Missing {split} partition declared by manifest")
+        return Ratings(np.array([], dtype=np.int64), np.array([], dtype=np.int64), np.array([], dtype=np.float64))
+    dataset = _dataset(root, "interactions", split)
     if not {"userId", "movieId", "rating", "split"}.issubset(dataset.schema.names):
         raise ValueError("Interaction Parquet must contain userId, movieId, rating, and split")
     for name in ("userId", "movieId"):
@@ -119,7 +127,11 @@ def source_signature(root: Path, split: str = "train") -> dict:
         raise ValueError(f"Local baseline supports at most {MAX_ROWS:,} rows per split; use a smaller ETL run")
     signature = {"manifest_sha256": sha256(root / "manifest.json"), "files": {}}
     for name, predicate in (("interactions", ds.field("split") == split), ("movies", None)):
-        for fragment in sorted(_dataset(root, name).get_fragments(filter=predicate), key=lambda f: f.path):
+        if name == "interactions" and not (root / name / f"split={split}").exists():
+            if manifest["counts"]["splits"][split]:
+                raise ValueError(f"Missing {split} partition declared by manifest")
+            continue
+        for fragment in sorted(_dataset(root, name, split if name == "interactions" else None).get_fragments(filter=predicate), key=lambda f: f.path):
             path = Path(fragment.path)
             signature["files"][path.relative_to(root.resolve()).as_posix()] = sha256(path)
     return signature
