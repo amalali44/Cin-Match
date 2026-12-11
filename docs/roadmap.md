@@ -27,7 +27,9 @@ partition outputs, and feature statistics without holdout leakage.
 - Implemented: bounded scikit-learn SVD baseline, saved factors, parameters,
   source signatures, runtime versions, and a fixed seed.
 - Implemented: inference with seen-item exclusion and popularity cold-start fallback.
-- Next: distributed Spark ALS and validation-set hyperparameter tuning.
+- Implemented and reviewed: distributed Spark ALS training, saved-model
+  inference, seen-item exclusion, and training-popularity cold-start fallback.
+- Next: validation-set hyperparameter tuning and production checkpoint support.
 - Exclude rated items and define cold-start behavior for new users/items.
 
 Acceptance: train/save/reload/infer test and unseen-item checks pass.
@@ -40,7 +42,9 @@ Acceptance: train/save/reload/infer test and unseen-item checks pass.
 - Record baseline comparisons, split counts, and experiment manifests.
 
 The local SVD/popularity comparison, ranking metrics, fallback/warm RMSE, and
-coverage are implemented. Distributed evaluation and real-data benchmarks remain.
+coverage are implemented. Distributed ALS rating RMSE and warm/cold coverage
+are implemented and reviewed. Distributed ranking evaluation and
+real-data benchmarks remain.
 
 Acceptance: hand-calculated metric fixtures and held-out experiment artifacts.
 

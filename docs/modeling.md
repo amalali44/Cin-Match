@@ -1,8 +1,9 @@
 # CinMatch recommendation baseline
 
 This milestone connects ETL output to model training, inference, and evaluation.
-The model is a small-data scikit-learn baseline. Distributed Spark ALS, model
-tuning, Docker, and a full MovieLens 25M experiment remain future work.
+The model described here is a small-data scikit-learn baseline. Distributed
+Spark ALS is available through the separate commands in [ALS usage](als.md).
+Model tuning, Docker, and a full MovieLens 25M experiment remain future work.
 
 ## Run locally
 
@@ -121,8 +122,8 @@ scores. Limits fail explicitly; there is no silent sampling or row truncation.
 These are guardrails, not guarantees about total process memory.
 
 For a larger dataset, create an explicit smaller ETL input/run for this baseline.
-The full 25M training path will use distributed ALS rather than raising these
-limits and collecting all interactions into local memory.
+The distributed ALS path avoids raising these limits and collecting all
+interactions into local memory. Full 25M execution still requires validation.
 
 ## Verification
 

@@ -1,12 +1,12 @@
 # CinMatch
 
 Personalized movie recommendations and analytics, built on MovieLens.
-The project uses Python, SQL, PySpark, and scikit-learn. Docker and distributed
-ALS training/inference are planned in later milestones.
+The project uses Python, SQL, PySpark, and scikit-learn. Both local SVD and
+distributed Spark ALS training/inference are available; Docker remains planned.
 
-**Current stage: ETL plus a working recommendation baseline.** CinMatch turns
-ratings into Parquet datasets, trains a bounded scikit-learn SVD model,
-recommends unseen movies, and compares SVD with popularity on held-out data.
+**Current stage: ETL plus local and distributed recommendation models.** CinMatch
+turns ratings into Parquet datasets, trains SVD or Spark ALS, recommends unseen
+movies, and reports held-out rating error with explicit cold-start coverage.
 No full MovieLens 25M run or benchmark performance is claimed yet.
 
 ## Try recommendations without Java
@@ -31,6 +31,39 @@ for training on real ETL output, model assumptions, and metric definitions.
 ## Quick start
 
 Requires Python 3.11+. Runtime code uses only the standard library.
+
+### Windows PowerShell: run the recommendation demo
+
+Open a terminal in the repository root, the folder containing `pyproject.toml`.
+Use Python 3.11–3.13 for the tested setup. These commands do not require virtual
+environment activation, Java, Spark, or an execution-policy change:
+
+```powershell
+python -m venv .venv
+$py = (Resolve-Path .\.venv\Scripts\python.exe).Path
+& $py -m pip install -e ".[ml]"
+
+$demo = "artifacts/demo-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+& $py -m recsys demo --output $demo
+& $py -m recsys recommend --model "$demo/model" --user-id 1 --k 3
+& $py -m recsys evaluate --data "$demo/data" --model "$demo/model" --split validation
+```
+
+Inspect `$demo/recommendations.json`, `$demo/evaluation.json`, and
+`$demo/model/model.json` in VS Code. To run the non-Spark tests:
+
+```powershell
+& $py -m unittest discover -s tests -v
+```
+
+Spark integration tests are skipped unless explicitly enabled. To use distributed
+ALS, install `& $py -m pip install -e ".[spark]"` and configure Java 17+ plus the
+Windows Hadoop filesystem support described in [ETL usage](docs/etl.md).
+Installing the Python Spark package alone does not provide those runtimes.
+
+### Lightweight profiling setup
+
+For CSV validation without optional ML dependencies:
 
 ```sh
 python -m venv .venv
@@ -87,6 +120,23 @@ the same MovieLens release and choose explicit Unix timestamp boundaries.
 See [ETL usage and data semantics](docs/etl.md) for output schemas, deduplication,
 cold-start behavior, resource guidance, and integration test commands.
 
+## Train distributed ALS
+
+With Java 17+ configured, use a completed ETL run and a new model directory:
+
+```sh
+python -m pip install -e ".[spark]"
+recsys als-train --data artifacts/sample-etl --output artifacts/als-model --rank 2 --iterations 3 --blocks 2 --master "local[2]"
+recsys als-recommend --model artifacts/als-model --user-id 1 --k 3 --master "local[2]"
+recsys als-evaluate --data artifacts/sample-etl --model artifacts/als-model --output artifacts/als-validation.json --master "local[2]"
+```
+
+ALS keeps ratings and factors in Spark rather than applying the local SVD row
+limit. Its inference artifact includes training history, movie titles, and
+fallback statistics. Rating evaluation retains cold users/items and reports
+warm coverage alongside RMSE. Distributed ranking metrics and hyperparameter
+tuning remain future work; see [ALS usage and design](docs/als.md).
+
 ## Pipeline roadmap
 
 ```text
@@ -96,5 +146,5 @@ MovieLens CSV → PySpark + SQL ETL → partitioned Parquet
 ```
 
 The scikit-learn baseline provides local collaborative filtering; Spark ALS
-will provide the distributed path. See the [roadmap](docs/roadmap.md) for staged
+provides the distributed path. See the [roadmap](docs/roadmap.md) for staged
 implementation and evidence required before reporting full-scale results.
