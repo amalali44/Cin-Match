@@ -10,6 +10,47 @@ from pathlib import Path
 from recsys.data import profile_ratings
 
 
+def _run_experiment(args) -> int:
+    """Validate trial budgets before imports; share one Spark session for ALS."""
+    from recsys.experiment_config import RankingConfig, trial_grid
+    from recsys.experiments import run_experiment
+
+    ranking = RankingConfig(args.k, args.threshold, args.ranking_users, args.max_pairs, args.seed)
+    ranking.validate()
+    trial_grid(args.engine, args.ranks, args.regularizations, args.iterations, args.blocks, args.seed)
+    options = dict(engine=args.engine, ranks=args.ranks, regularizations=args.regularizations,
+                   iterations=args.iterations, blocks=args.blocks, seed=args.seed,
+                   objective=args.objective, ranking=ranking)
+    if args.engine == "svd":
+        try:
+            report = run_experiment(args.data, args.output, **options)
+        except ImportError as exc:
+            raise RuntimeError('SVD experiments require: python -m pip install ".[ml]"') from exc
+    else:
+        try:
+            from pyspark.errors import PySparkException
+            from py4j.protocol import Py4JJavaError
+            from pyspark.sql import SparkSession
+        except ImportError as exc:
+            raise RuntimeError('ALS experiments require: python -m pip install ".[spark]" and Java 17+') from exc
+        spark = None
+        try:
+            builder = SparkSession.builder.appName("CinMatchExperiment")
+            if args.master:
+                builder = builder.master(args.master)
+            spark = builder.getOrCreate()
+            report = run_experiment(args.data, args.output, spark=spark, **options)
+        except (PySparkException, Py4JJavaError) as exc:
+            raise RuntimeError(f"Spark experiment failed: {exc}") from exc
+        except ImportError as exc:
+            raise RuntimeError('ALS experiments require: python -m pip install ".[spark]"') from exc
+        finally:
+            if spark is not None:
+                spark.stop()
+    print(json.dumps(report, indent=2, allow_nan=False))
+    return 0
+
+
 def _run_als(args) -> int:
     """Dispatch ALS commands with optional imports and one Spark session per run."""
     from recsys.als_config import ALSConfig
@@ -20,6 +61,11 @@ def _run_als(args) -> int:
     if args.command == "als-train":
         config = ALSConfig(args.rank, args.iterations, args.regularization, args.seed, args.blocks)
         config.validate()
+    ranking = None
+    if args.command == "als-evaluate" and not args.skip_ranking:
+        from recsys.experiment_config import RankingConfig
+        ranking = RankingConfig(args.k, args.threshold, args.ranking_users, args.max_pairs, args.seed)
+        ranking.validate()
     if args.command == "als-evaluate" and args.output:
         # Protect both model artifacts and ETL source files from report writes;
         # changing either would invalidate the saved provenance/checksums.
@@ -47,7 +93,7 @@ def _run_als(args) -> int:
         elif args.command == "als-recommend":
             report = recommend_als(spark, args.model, args.user_id, args.k)
         else:
-            report = evaluate_als(spark, args.data, args.model, args.split)
+            report = evaluate_als(spark, args.data, args.model, args.split, ranking=ranking)
             if args.output:
                 args.output.parent.mkdir(parents=True, exist_ok=True)
                 with args.output.open("x", encoding="utf-8") as stream:
@@ -167,14 +213,37 @@ def main(argv: list[str] | None = None) -> int:
     als_recommend.add_argument("--user-id", type=int, required=True)
     als_recommend.add_argument("--k", type=int, default=10)
     als_recommend.add_argument("--master")
-    als_evaluate = commands.add_parser("als-evaluate", help="Evaluate distributed rating RMSE and cold-start coverage")
+    als_evaluate = commands.add_parser("als-evaluate", help="Evaluate ALS rating error, coverage, and bounded ranking metrics")
     als_evaluate.add_argument("--data", type=Path, required=True)
     als_evaluate.add_argument("--model", type=Path, required=True)
     als_evaluate.add_argument("--split", choices=["validation", "test"], default="validation")
     als_evaluate.add_argument("--output", type=Path, help="Optional new JSON report")
     als_evaluate.add_argument("--master")
+    als_evaluate.add_argument("--k", type=int, default=10)
+    als_evaluate.add_argument("--threshold", type=float, default=4.0)
+    als_evaluate.add_argument("--ranking-users", type=int, default=100, help="Maximum relevant users in deterministic ranking sample")
+    als_evaluate.add_argument("--max-pairs", type=int, default=10_000_000, help="Pre-scoring candidate-pair budget")
+    als_evaluate.add_argument("--seed", type=int, default=42)
+    als_evaluate.add_argument("--skip-ranking", action="store_true", help="Compute all-row rating metrics only")
+    experiment = commands.add_parser("experiment", help="Select a saved model using validation-only parameter trials")
+    experiment.add_argument("--data", type=Path, required=True)
+    experiment.add_argument("--output", type=Path, required=True, help="New experiment directory")
+    experiment.add_argument("--engine", choices=["svd", "als"], default="svd")
+    experiment.add_argument("--ranks", type=int, nargs="+", default=[10, 20])
+    experiment.add_argument("--regularizations", type=float, nargs="+", help="ALS regularization grid only")
+    experiment.add_argument("--iterations", type=int, default=10, help="ALS iterations per trial")
+    experiment.add_argument("--blocks", type=int, default=4, help="ALS factor blocks")
+    experiment.add_argument("--seed", type=int, default=42)
+    experiment.add_argument("--objective", choices=["rmse", "precision_at_k", "recall_at_k"], default="rmse")
+    experiment.add_argument("--k", type=int, default=10)
+    experiment.add_argument("--threshold", type=float, default=4.0)
+    experiment.add_argument("--ranking-users", type=int, default=100, help="ALS relevant-user ranking sample limit")
+    experiment.add_argument("--max-pairs", type=int, default=10_000_000, help="ALS ranking candidate-pair budget")
+    experiment.add_argument("--master", help="Spark master for ALS experiments")
     args = parser.parse_args(argv)
     try:
+        if args.command == "experiment":
+            return _run_experiment(args)
         if args.command.startswith("als-"):
             return _run_als(args)
         if args.command == "etl":

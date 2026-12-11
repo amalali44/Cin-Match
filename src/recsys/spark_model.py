@@ -23,7 +23,15 @@ def _ratings(spark, root, split):
     manifest = read_run(root)
     if split not in ("train", "validation", "test"):
         raise ValueError("Unknown split")
-    frame = spark.read.parquet(str((root / "interactions").resolve()))
+    base = (root / "interactions").resolve()
+    partition = base / f"split={split}"
+    if not partition.exists():
+        if manifest["counts"]["splits"][split]:
+            raise ValueError(f"Missing {split} partition declared by manifest")
+        return spark.sql("SELECT CAST(NULL AS INT) AS userId, CAST(NULL AS INT) AS movieId, CAST(NULL AS DOUBLE) AS rating WHERE false"), 0
+    # Even schema inference is restricted to this split. A sealed test partition
+    # must remain unread during training and validation-only model selection.
+    frame = spark.read.option("basePath", str(base)).parquet(str(partition))
     if not {"userId", "movieId", "rating", "split"}.issubset(frame.columns):
         raise ValueError("Interaction Parquet must contain userId, movieId, rating, and split")
     for name in ("userId", "movieId"):
@@ -191,12 +199,15 @@ def recommend_als(spark, directory: Path, user_id: int, k=10) -> dict:
             "recommendations": [{"movie_id": row.movieId, "title": row.title, "score": row.score} for row in rows]}
 
 
-def evaluate_als(spark, data: Path, directory: Path, split="validation") -> dict:
-    """Compute rating RMSE over all holdout rows, with explicit warm coverage.
+def evaluate_als(spark, data: Path, directory: Path, split="validation", ranking=None) -> dict:
+    """Compute all-row rating error and optional bounded ranking metrics.
 
-    This command intentionally does not perform all-user ranking evaluation;
-    that requires a separate distributed candidate/evaluation protocol.
+    RankingConfig controls a deterministic sample of relevant users and a full
+    catalog candidate budget. Sampling never changes the all-row RMSE or warm
+    prediction coverage, so the report identifies the two populations separately.
     """
+    if ranking is not None:
+        ranking.validate()
     if split not in ("validation", "test"):
         raise ValueError("Evaluation split must be validation or test")
     model, report = load_als(spark, directory)
@@ -227,6 +238,12 @@ def evaluate_als(spark, data: Path, directory: Path, split="validation") -> dict
                               F.avg(F.pow(als_score - F.col("rating"), 2)).alias("mse"),
                               F.avg(F.when(warm, F.pow(als_score - F.col("rating"), 2))).alias("warm_mse"),
                               F.avg(F.pow(popularity_score - F.col("rating"), 2)).alias("popularity_mse")).first()
+    ranking_report = None
+    if ranking is not None:
+        from recsys.spark_ranking import evaluate_ranking
+        ranking_report = evaluate_ranking(model, holdout, history, items, ranking)
+    # Ranking may launch additional Spark jobs. Recheck provenance after all of
+    # them, so an edited input cannot produce a falsely comparable final report.
     if source_signature(data, split) != before or source_signature(data) != report["source"]:
         raise ValueError("Evaluation inputs changed during scoring")
     return {"schema_version": 1, "engine": "spark_als", "split": split, "holdout_rows": count,
@@ -235,6 +252,6 @@ def evaluate_als(spark, data: Path, directory: Path, split="validation") -> dict
             "metrics": {"als_rmse_with_fallback": math.sqrt(summary.mse),
                         "als_warm_rmse": math.sqrt(summary.warm_mse) if summary.warm_mse is not None else None,
                         "popularity_rmse_with_fallback": math.sqrt(summary.popularity_mse)},
-            "source": before, "model_artifacts": report["artifacts"],
+            "source": before, "model_artifacts": report["artifacts"], "ranking": ranking_report,
             "protocol": {"predictions": "clipped to 0.5-5.0; cold rows retained with fallback",
-                         "ranking_metrics": "not computed by als-evaluate; local evaluate supports Precision@K and Recall@K"}}
+                         "ranking_metrics": "bounded relevant-user sample; see ranking.protocol" if ranking is not None else "disabled"}}

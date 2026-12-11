@@ -3,7 +3,8 @@
 This milestone connects ETL output to model training, inference, and evaluation.
 The model described here is a small-data scikit-learn baseline. Distributed
 Spark ALS is available through the separate commands in [ALS usage](als.md).
-Model tuning, Docker, and a full MovieLens 25M experiment remain future work.
+Validation-only model tuning is available through [experiments](experiments.md).
+Docker and a full MovieLens 25M benchmark remain future work.
 
 ## Run locally
 
@@ -85,8 +86,9 @@ full environment locking/containerization remains later work.
 ## Evaluation protocol
 
 Validation is the default split. Use it for comparing settings; evaluate the
-selected model on `--split test` only after selection. There is no automatic
-hyperparameter search or test-driven tuning in this milestone.
+selected model on `--split test` only after selection. The separate `experiment`
+command searches a bounded rank grid using validation only and retains all trial
+models; it never reads test ratings or automatically evaluates the winner on test.
 
 The report compares **SVD** with **training popularity** using the same candidates:
 

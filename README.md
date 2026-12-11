@@ -1,42 +1,22 @@
 # CinMatch
 
-Personalized movie recommendations and analytics, built on MovieLens.
-The project uses Python, SQL, PySpark, and scikit-learn. Both local SVD and
-distributed Spark ALS training/inference are available; Docker remains planned.
+Personalized movie recommendations and analytics built on MovieLens, using
+Python, SQL, PySpark, and scikit-learn.
 
-**Current stage: ETL plus local and distributed recommendation models.** CinMatch
-turns ratings into Parquet datasets, trains SVD or Spark ALS, recommends unseen
-movies, and reports held-out rating error with explicit cold-start coverage.
-No full MovieLens 25M run or benchmark performance is claimed yet.
+CinMatch prepares ratings, trains local SVD or distributed ALS models, recommends
+unseen movies, measures recommendation quality, and selects model settings using
+validation data. **Approximately 60% of the planned deliverables are implemented
+on this development branch.** This is a planning estimate, not a benchmark score.
+Docker and real-data/full MovieLens 25M evidence account for the remaining work.
 
-## Try recommendations without Java
+All executed examples so far use **synthetic data**. A 25M-interaction execution,
+real-world recommendation quality, and a working container are not claimed.
 
-From the folder containing `pyproject.toml`, install the ML extra and run:
+## Windows PowerShell: run locally
 
-```sh
-python -m pip install -e ".[ml]"
-recsys demo --output artifacts/model-demo
-recsys recommend --model artifacts/model-demo/model --user-id 1 --k 3
-```
-
-The demo uses the bundled **12-interaction synthetic fixture**, creates
-training/validation/test Parquet data, trains and reloads a model, and saves
-recommendations and validation metrics. It does not execute Spark ETL or
-download MovieLens. Choose a new output directory for each run.
-
-You can inspect `recommendations.json`, `evaluation.json`, and `model/model.json`
-inside the demo directory in VS Code. See [model usage and evaluation](docs/modeling.md)
-for training on real ETL output, model assumptions, and metric definitions.
-
-## Quick start
-
-Requires Python 3.11+. Runtime code uses only the standard library.
-
-### Windows PowerShell: run the recommendation demo
-
-Open a terminal in the repository root, the folder containing `pyproject.toml`.
-Use Python 3.11–3.13 for the tested setup. These commands do not require virtual
-environment activation, Java, Spark, or an execution-policy change:
+Use Python 3.11–3.13 and open the folder containing `pyproject.toml` in VS Code.
+The local demo and SVD experiments need neither Java nor Spark. Activation and
+PowerShell execution-policy changes are unnecessary:
 
 ```powershell
 python -m venv .venv
@@ -46,105 +26,142 @@ $py = (Resolve-Path .\.venv\Scripts\python.exe).Path
 $demo = "artifacts/demo-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
 & $py -m recsys demo --output $demo
 & $py -m recsys recommend --model "$demo/model" --user-id 1 --k 3
-& $py -m recsys evaluate --data "$demo/data" --model "$demo/model" --split validation
+& $py -m recsys evaluate --data "$demo/data" --model "$demo/model" --split validation --k 3
 ```
 
-Inspect `$demo/recommendations.json`, `$demo/evaluation.json`, and
-`$demo/model/model.json` in VS Code. To run the non-Spark tests:
+The bundled fixture has 12 synthetic interactions: six training, three
+validation, and three test rows. Open `recommendations.json`, `evaluation.json`,
+and `model/model.json` under the generated demo directory in VS Code.
+
+## New: compare settings and select a validation model
+
+Continue in the same PowerShell terminal:
+
+```powershell
+$experiment = "artifacts/experiment-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+& $py -m recsys experiment --data "$demo/data" --output $experiment --engine svd --ranks 1 2 --objective rmse --k 3
+
+$selection = Get-Content "$experiment/summary.json" -Raw | ConvertFrom-Json
+$bestModel = Join-Path $experiment $selection.best_model
+& $py -m recsys recommend --model $bestModel --user-id 1 --k 3
+```
+
+Inspect `report.md` for a comparison table and `summary.json` for the selected
+model and settings. Every trial keeps its model and evaluation report. Selection
+uses training/validation only; test Parquet files stay unopened. Run final test
+evaluation separately after you have finished choosing parameters.
+
+The best candidate in a small grid is not necessarily better than popularity or
+ready for production. Per-trial reports include the baseline for comparison.
+See [experiment and ranking protocols](docs/experiments.md).
+
+## What is available
+
+| Command | Purpose | Extra runtime |
+|---|---|---|
+| `profile` | Stream-validate a ratings CSV and emit basic statistics | None |
+| `etl` | Clean, deduplicate, split, and aggregate ratings with PySpark/SQL | Java 17+, `.[spark]` |
+| `train`, `recommend`, `evaluate` | Local SVD modeling and recommendation metrics | `.[ml]` |
+| `demo` | Run the synthetic local workflow | `.[ml]` |
+| `als-train`, `als-recommend` | Distributed ALS fitting and saved-model inference | Java 17+, `.[spark]` |
+| `als-evaluate` | All-row rating error plus bounded distributed ranking metrics | Java 17+, `.[spark]` |
+| `experiment` | Validation-only parameter search and model selection | `.[ml]` for SVD; Java/`.[spark]` for ALS |
+
+Core profiling uses the Python standard library. Optional dependencies are
+installed only for the selected modeling/runtime path.
+
+## Prepare MovieLens data with Spark
+
+Download and extract [MovieLens 25M from GroupLens](https://grouplens.org/datasets/movielens/25m/)
+separately and follow the dataset's included usage terms. Real-data ETL uses
+`ratings.csv` and `movies.csv` from the same release. Downloads and generated
+artifacts are ignored by Git; there is no automatic dataset download command.
+
+With Java 17+ configured, these PowerShell commands run the **synthetic** ETL:
+
+```powershell
+& $py -m pip install -e ".[spark]"
+$etl = "artifacts/etl-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+& $py -m recsys etl --ratings src/recsys/fixtures/ratings.csv --movies src/recsys/fixtures/movies.csv --output $etl --train-end 1000000060 --validation-end 1000000120 --buckets 2 --master "local[2]"
+```
+
+ETL writes partitioned Parquet interactions, training-only user/movie features,
+genre analytics, quarantined records, and a provenance manifest. Split boundaries
+are fixed global Unix timestamps. For real MovieLens, substitute the input paths
+and choose appropriate boundaries. See [ETL semantics](docs/etl.md).
+
+**Native Windows Spark also needs Hadoop filesystem support.** Installing the
+Python extra alone does not configure Java or the Windows filesystem adapter.
+The local integration checks used the existing Java adapter; Linux CI uses
+standard Hadoop. See [ALS runtime requirements](docs/als.md).
+
+## Train ALS and evaluate rankings
+
+Continue with the completed `$etl` run and a configured Spark runtime:
+
+```powershell
+$model = "artifacts/als-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+& $py -m recsys als-train --data $etl --output $model --rank 2 --iterations 3 --blocks 2 --master "local[2]"
+& $py -m recsys als-recommend --model $model --user-id 1 --k 3 --master "local[2]"
+& $py -m recsys als-evaluate --data $etl --model $model --k 3 --threshold 4.0 --ranking-users 100 --max-pairs 10000000 --master "local[2]"
+```
+
+RMSE and warm/cold coverage use **every holdout interaction**. Precision@K and
+Recall@K use an explicitly reported deterministic sample of relevant users,
+scored against all training movies excluding their history. Cold movies remain
+in recall denominators, and cold users receive the popularity fallback.
+The candidate-pair budget is checked before cross joining users with movies.
+Use `--skip-ranking` when only rating metrics are needed.
+
+For validation-only ALS parameter selection:
+
+```powershell
+$alsExperiment = "artifacts/als-experiment-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+& $py -m recsys experiment --data $etl --output $alsExperiment --engine als --ranks 1 2 --regularizations 0.05 0.1 --iterations 3 --blocks 2 --objective recall_at_k --k 3 --master "local[2]"
+```
+
+Grids are limited to 12 trials. New output directories are required; failed runs
+retain `INCOMPLETE` and partial artifacts. Models and evaluation reports include
+settings, runtime versions, and source checksums.
+
+## Tests
 
 ```powershell
 & $py -m unittest discover -s tests -v
+
+# Include Spark integration checks only after Java/filesystem setup:
+$env:RECSYS_RUN_SPARK_TESTS = "1"
+& $py -m unittest discover -s tests -v
 ```
 
-Spark integration tests are skipped unless explicitly enabled. To use distributed
-ALS, install `& $py -m pip install -e ".[spark]"` and configure Java 17+ plus the
-Windows Hadoop filesystem support described in [ETL usage](docs/etl.md).
-Installing the Python Spark package alone does not provide those runtimes.
+Tests cover source integrity, train/holdout separation, known/cold users,
+hand-calculated metrics, deterministic sampling, budget checks, saved-model
+reloads, and validation-only experiment selection. Optional runtime tests are
+skipped when their dependencies or opt-in flag are absent. Updated remote CI
+results become available after publication of the branch.
 
-### Lightweight profiling setup
+On macOS/Linux, create/activate a virtual environment using your shell, install
+`python -m pip install -e ".[ml]"`, then run the same `recsys` commands. The
+PowerShell variable/interpreter syntax above is Windows-specific.
 
-For CSV validation without optional ML dependencies:
+## Completion and next milestones
 
-```sh
-python -m venv .venv
-# macOS/Linux: source .venv/bin/activate
-# Windows PowerShell: .venv\Scripts\Activate.ps1
-python -m pip install -e .
-recsys profile --sample --output artifacts/sample-profile.json
-python -m unittest discover -s tests -v
-```
+This estimate weights the original project scope and counts implementation
+verified on synthetic inputs. Full-scale evidence is a separate deliverable.
 
-You can also use `python -m recsys profile --sample` after installation.
-The bundled fixture contains 12 **synthetic** interactions, for smoke testing.
+| Deliverable | Planned weight | Current credit |
+|---|---:|---:|
+| Package, CLI, fixtures, tests, CI | 5% | 5% |
+| PySpark/SQL ETL, temporal splits, Parquet/features | 20% | 20% |
+| Local SVD and distributed ALS training/inference | 20% | 20% |
+| Metrics, baselines, bounded ranking, validation experiments | 15% | 15% |
+| Docker training/inference with verified container CI | 20% | 0% |
+| Real-data and full MovieLens 25M benchmark evidence | 20% | 0% |
+| **Total planning estimate** | **100%** | **60%** |
 
-## Profile real data
-
-Download and extract MovieLens separately, then supply its ratings file:
-
-```sh
-recsys profile --ratings data/raw/ml-25m/ratings.csv --output artifacts/ml25m-profile.json
-```
-
-The command validates `userId`, `movieId`, `rating`, and `timestamp`, then emits
-JSON containing interaction count, rating statistics, and timestamp range.
-Processing uses constant working memory, one CSV row at a time. Invalid rows
-produce an error with a line number and exit code 2. Extra named columns are
-accepted. Use the `etl` command for deduplication and metadata joins.
-
-MovieLens 25M contains 25 million ratings. See the official
-[dataset page](https://grouplens.org/datasets/movielens/25m/) and the README and
-usage terms included in its download. Data and generated artifacts stay out of Git.
-
-## Structure
-
-```text
-src/recsys/       CLI, Spark ETL, SQL, SVD modeling, metrics, and synthetic fixtures
-tests/           Data, metric, model, and opt-in Spark integration tests
-docs/roadmap.md   Implementation stages and acceptance checks
-data/raw/        Local downloads (ignored)
-artifacts/       Generated profiles and future models (ignored)
-```
-
-## Build ML-ready features
-
-Install Java 17+ and set `JAVA_HOME`, then install the pinned Spark extra:
-
-```sh
-python -m pip install ".[spark]"
-recsys etl --ratings src/recsys/fixtures/ratings.csv --movies src/recsys/fixtures/movies.csv --output artifacts/sample-etl --train-end 1000000060 --validation-end 1000000120 --buckets 2 --master "local[2]"
-```
-
-The sample command is runnable from the repository root. Each run requires a
-**new output directory**. For real data, use `ratings.csv` and `movies.csv` from
-the same MovieLens release and choose explicit Unix timestamp boundaries.
-See [ETL usage and data semantics](docs/etl.md) for output schemas, deduplication,
-cold-start behavior, resource guidance, and integration test commands.
-
-## Train distributed ALS
-
-With Java 17+ configured, use a completed ETL run and a new model directory:
-
-```sh
-python -m pip install -e ".[spark]"
-recsys als-train --data artifacts/sample-etl --output artifacts/als-model --rank 2 --iterations 3 --blocks 2 --master "local[2]"
-recsys als-recommend --model artifacts/als-model --user-id 1 --k 3 --master "local[2]"
-recsys als-evaluate --data artifacts/sample-etl --model artifacts/als-model --output artifacts/als-validation.json --master "local[2]"
-```
-
-ALS keeps ratings and factors in Spark rather than applying the local SVD row
-limit. Its inference artifact includes training history, movie titles, and
-fallback statistics. Rating evaluation retains cold users/items and reports
-warm coverage alongside RMSE. Distributed ranking metrics and hyperparameter
-tuning remain future work; see [ALS usage and design](docs/als.md).
-
-## Pipeline roadmap
-
-```text
-MovieLens CSV → PySpark + SQL ETL → partitioned Parquet
-             → temporal splits → collaborative filtering
-             → Precision@K, Recall@K, RMSE → model artifacts + inference
-```
-
-The scikit-learn baseline provides local collaborative filtering; Spark ALS
-provides the distributed path. See the [roadmap](docs/roadmap.md) for staged
-implementation and evidence required before reporting full-scale results.
+Remaining work is Docker packaging and verification, real-data acquisition and
+small-run validation, full-scale resource/performance testing, benchmark
+publication, and final reproducibility documentation. Optional production
+checkpoint/recovery support also remains outside the current CLI.
+See the [roadmap](docs/roadmap.md), [local model guide](docs/modeling.md),
+[ALS guide](docs/als.md), and [experiment guide](docs/experiments.md).

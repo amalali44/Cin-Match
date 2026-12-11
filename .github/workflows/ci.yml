@@ -34,6 +34,8 @@ jobs:
       - run: recsys demo --output artifacts/model-demo
       - run: recsys recommend --model artifacts/model-demo/model --user-id 1 --k 3
       - run: recsys evaluate --data artifacts/model-demo/data --model artifacts/model-demo/model --output artifacts/demo-validation.json
+      # Select parameters on validation only; test rows stay sealed throughout.
+      - run: recsys experiment --data artifacts/model-demo/data --output artifacts/svd-experiment --engine svd --ranks 1 2 --k 3
 
   spark-etl:
     runs-on: ubuntu-latest
@@ -62,3 +64,5 @@ jobs:
       - run: recsys als-train --data artifacts/sample-etl --output artifacts/als-model --rank 2 --iterations 2 --blocks 2 --master "local[2]"
       - run: recsys als-recommend --model artifacts/als-model --user-id 1 --k 3 --master "local[2]"
       - run: recsys als-evaluate --data artifacts/sample-etl --model artifacts/als-model --output artifacts/als-validation.json --master "local[2]"
+      # Small grid checks the installed experiment CLI, not benchmark quality.
+      - run: recsys experiment --data artifacts/sample-etl --output artifacts/als-experiment --engine als --ranks 1 2 --regularizations 0.1 --iterations 1 --blocks 2 --k 2 --master "local[2]"
