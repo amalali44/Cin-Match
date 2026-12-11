@@ -6,7 +6,7 @@ Python, SQL, PySpark, and scikit-learn.
 CinMatch prepares ratings, trains local SVD or distributed ALS models, recommends
 unseen movies, measures recommendation quality, and selects model settings using
 validation data. **Approximately 60% of the planned deliverables are implemented
-on this development branch.** This is a planning estimate, not a benchmark score.
+on the merged main branch.** This is a planning estimate, not a benchmark score.
 Docker and real-data/full MovieLens 25M evidence account for the remaining work.
 
 All executed examples so far use **synthetic data**. A 25M-interaction execution,
@@ -137,8 +137,9 @@ $env:RECSYS_RUN_SPARK_TESTS = "1"
 Tests cover source integrity, train/holdout separation, known/cold users,
 hand-calculated metrics, deterministic sampling, budget checks, saved-model
 reloads, and validation-only experiment selection. Optional runtime tests are
-skipped when their dependencies or opt-in flag are absent. Updated remote CI
-results become available after publication of the branch.
+skipped when their dependencies or opt-in flag are absent. See
+[GitHub Actions](https://github.com/amalali44/Cin-Match/actions) for push and
+pull-request CI results.
 
 On macOS/Linux, create/activate a virtual environment using your shell, install
 `python -m pip install -e ".[ml]"`, then run the same `recsys` commands. The

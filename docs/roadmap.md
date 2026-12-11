@@ -5,12 +5,13 @@ complete. Commit dates reflect when the work actually occurs.
 Use a separate `feature/` branch for each milestone and review its diff before
 committing and pushing. The ETL milestone was merged through `core-features`.
 
-## Completion estimate for the current development branch
+## Completion estimate for main
 
 Approximately **60% of planned deliverables** are implemented and checked on
 synthetic data. This planning allocation separates implementation from Docker
 verification and real-data/full-scale evidence; it is not a benchmark or an
-independent audit. Remote CI for new work remains pending until publication.
+independent audit. Both feature-branch heads passed GitHub Actions before merge;
+current main-branch CI results are available in the repository's Actions tab.
 
 | Scope | Weight | Implemented credit |
 |---|---:|---:|
@@ -22,9 +23,8 @@ independent audit. Remote CI for new work remains pending until publication.
 | Real-data and full MovieLens 25M evidence | 20% | 0% |
 | **Total** | **100%** | **60%** |
 
-The ALS implementation is currently on `feature/distributed-als`, while the
-ranking/experiment milestone builds on it in `feature/ranking-experiments`.
-Main does not yet include these branches. Review/merge them in dependency order.
+Distributed ALS and the ranking/experiment milestone are integrated into main.
+Future feature branches should start from the updated main branch.
 
 ## 1. Project foundation — implemented
 
